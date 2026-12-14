@@ -2,7 +2,7 @@
 
 > 用它拆解 Hermes、OpenClaw 与 JiuwenSwarm，看清"自进化"到底进化到了第几层。
 >
-> 三个都叫"自进化"，但一个在记笔记，一个在管笔记，只有一个真的在改自己。
+> 今天的 agent 改出了一条更好的技能。它也因此更会改技能了吗？
 
 ---
 
@@ -36,13 +36,13 @@
 
 ### 1.2 RSI 的三条判据
 
-把上面的东西压缩成可操作的判据，大致是三条：
+沿着这条线，我用三条判据来拆解一个系统。最关键的是第二条。
 
-1. **改进对象是能力载体本身。** 改 prompt、改记忆、改技能文档，改的是"这次看到什么"；改权重、改架构、改训练管线，改的才是"它有多强"。
-2. **改进放大改进能力。** 这是 RSI 之所以叫 "recursive" 的唯一理由。如果每次改进的收益是常数，那它只是"优化"，不是"递归"。
-3. **闭环自主。** 人在环里做每一步决策，那叫工具；人类只负责按开关，那才叫自改进。
+1. **改进对象是能力载体本身。** 先看它改了什么。改一条部署技能，影响的是下次怎么部署。改一套生成、测试、筛选技能的程序，影响的可能是以后每一条技能怎么改。
+2. **改进放大改进能力。** 把同一个待改的旧版本交给前后两代 agent，给它们相同的预算。新一代能否在一批任务上稳定地交出更好的修改？只看任务分数涨得快不快，分不清是解题能力变强了，还是改进能力变强了。
+3. **闭环自主。** 谁提出修改、谁验证、谁决定采用？尤其要看改过的那一版，下一轮有没有机会接手改进工作。
 
-三条同时满足，才是 Yudkowsky 意义上的 RSI。而现实中的绝大多数系统，**一条都不完全满足**。
+下文把三条都满足的情形称为强意义上的 RSI。这是本文采用的判断口径。[STOP](https://arxiv.org/abs/2310.02304) 提供了一个有意思的边界案例。研究者让优化程序改写自己，新版在一小组任务上生成了更好的程序。底层模型没变，作者也没有把这个结果称为完整的 RSI。
 
 下面就用这套判据去量三个真实系统，看它们各自卡在哪一条上。
 
@@ -50,7 +50,7 @@
 
 2024 年以后，"self-evolving agent""self-improving agent" 的论文数量爆炸。一个 agent 只要能把这次对话总结成一段文字存下来，下次再读进去，就敢在 README 里写 "self-improving"。
 
-这不是厂商在撒谎，而是**词义漂移**：学术语境里的 RSI 指的是能力本体的递归增强，工程语境里的 "self-evolving" 指的是**行为在上下文层面的持续适配**。两者中间隔着的，恰恰是 1.2 里的第二条判据。
+这里容易混淆两种说法。工程里的 "self-evolving" 可以指持续积累经验，也可以指拿一批候选做评测。要往 RSI 上推，还得回答 1.2 里的第二个问题：**这一轮的成果，能让下一轮负责改进的 agent 做得更好吗？**
 
 所以下面我们不看宣传语，只看机制。
 
@@ -60,45 +60,45 @@
 
 ### 2.1 Hermes Agent：把经验写成文件
 
-Nous Research 在 2025 年 7 月以 MIT 协议开源的 Hermes Agent，官方定位是"唯一内置学习闭环的 agent"。它的闭环由四件事拼成：
+Nous Research 在 [2026 年 2 月](https://nousresearch.com/a-note-on-our-fundraise) 以 MIT 协议发布了 Hermes Agent。先看日常使用中的四个环节。
 
 **技能创建。** 技能以 `SKILL.md` 的形式存在 `~/.hermes/skills/` 下，被定义为"程序性记忆"（procedural memory）——对应认知科学里"知道怎么做"的那部分，区别于"知道是什么"的事实记忆。系统提示词会在三种时机推它写技能：一次多步工作流成功之后、从一连串错误里摸出可行路径之后、被用户纠正之后。写入走统一的 `skill_manage` 工具，`patch` 优先于重写。
 
-**使用中精修。** 每轮对话结束后，会起一个后台 self-improvement review，在对话的**分叉副本**上跑——静默地存一条记忆，或者改一个技能。另有一个 curator 定期合并 agent 自己造的技能，不碰项目和外部技能目录。
+**使用中精修。** 后台复盘有[两套计数器](https://github.com/NousResearch/hermes-agent/blob/main/agent/review_signals.py#L1-L8)。记忆看用户对话轮数，技能看调用工具的迭代次数。满足触发条件后，才会在对话副本上复盘。另有 Curator 定期整理技能库，默认把长期不用的自建技能标为过期、再归档。想让模型合并同类技能，得另开 `curator.consolidate`。
 
-**记忆持久化。** `MEMORY.md` 存环境事实和项目约定，硬上限 2200 字符；`USER.md` 存用户偏好和表达风格，上限 1375 字符。两者在会话开始时作为**冻结快照**注入，所以新写入的内容要到下一次会话才生效。会话本身存进 SQLite，靠 FTS5 全文检索支持跨会话回忆。
+**记忆持久化。** `MEMORY.md` 存环境事实和项目约定，`USER.md` 存用户偏好和表达风格，默认上限分别为 2200 和 1375 字符，都能配置。会话开始时，两者作为**冻结快照**注入系统提示词。写入成功后，工具能读到新内容，系统提示词里的快照要到下次会话才更新。会话本身存进 SQLite，靠 FTS5 全文检索支持跨会话回忆。
 
-**用户建模。** 集成 Plastic Labs 的 Honcho，用一套辩证式的对话来持续修正对用户的理解。
+**用户建模。** 还可以接入 Plastic Labs 的 [Honcho](https://hermesagent.com/docs/user-guide/features/honcho)，根据对话持续修正对用户的理解。
 
-设计上有一个细节值得注意：技能目录里可以带 `scripts/` 子目录，意味着**一条存下来的技能里可以包含后续会话会真实执行的代码**。这让"技能"这个词从"提示词片段"变成了"可执行资产"。写入时有 linter 扫可疑内容，但只警告、不阻断；默认不设写审批门。
+设计上有一个细节值得注意：技能目录里可以带 `scripts/` 子目录，意味着**一条存下来的技能里可以包含后续会话会真实执行的代码**。`skill_manage` 的写作规范检查只给提示。要在写入前看一眼，可以打开 `skills.write_approval`，让这个工具提交的改动先等人审批。
 
-最能说明问题的是对它的一次独立分析给出的结论：**用一个月之后，你用的还是同一个模型。** 能力增益全部来自每次都重新喂进去的上下文，参数一个字节都没动。
+还有一条容易混在一起的路。Nous Research 单独维护了 [Hermes Agent Self-Evolution](https://github.com/NousResearch/hermes-agent-self-evolution)。它的技能优化脚本能用 DSPy + GEPA 生成候选，再用一批没参与优化的样本比较原版和优化版。日常后台复盘并不会自动跑这套对照。
 
 ### 2.2 OpenClaw：把经验管起来
 
-OpenClaw 的官方 Skill Workshop 几乎是同一套思路，但它把工程化做到了另一头。
+OpenClaw 的 Skill Workshop 也会在任务中修正误导过自己的技能。后台则按会话跨轮累计模型迭代次数，达到 10 次才把复盘排进队列。要是前台已经改了技能，计数就会清零。用户只发了一条消息，模型也可能为了完成任务迭代多次。
 
-`/learn` 把当前对话、文档、URL 固化成技能；同类任务的技能会被**合并成一个 umbrella skill**，被吸收的那些归档并打上 `absorbed_into` 标记——它在主动对抗技能膨胀，而不是放任增长。
+你也可以用 `/learn` 指定从哪段对话、哪份文档里学。操作方法写进技能，事实和偏好在记忆插件支持时交给记忆。已有技能能覆盖同类任务，就可以直接补进原来的技能。合并时，归档的旧技能可以用 `absorbed_into` 标明去向。
 
-它最有价值的设计是**三档自动化程度**：
+它最有价值的设计是把**后台学习**分成三档：
 
-- `auto`：后台改动立即生效，但每一条都会通告且可以撤销；另有 30 天未使用归档，以及每天一次的"技能节食"，把过大的技能拆成引用文件。
-- `propose`：后台只出完整草稿，人工在 Control UI 里批准或丢弃。
-- `off`：关闭后台，只保留显式的 `/learn`。
+- `auto`（默认）：后台修改直接生效，Control UI 里可查看和撤销，默认不往聊天频道发通知。另有 30 天无活动归档，以及每天最多给一个过大的技能做“瘦身”。
+- `propose`：后台复盘只存草稿，等人审阅。草稿不会加载成技能。这个模式下，自动归档和瘦身也会停用。
+- `off`：停掉后台复盘、自动归档和瘦身。仍可以用 `/learn` 或主动要求它回看历史对话。
 
-配合上完整的版本化——每次修改先存旧版本，`/learn undo <id>` 可以一键退回，restore 动作本身也会先存档，所以"撤销的撤销"也是可能的。
+每次修改先存旧版，每个技能保留最近 10 个版本。`/learn undo <id>` 按一次后台复盘撤销，改过的恢复原版，新建的归档。单独恢复某个技能时，还会先保存当前版本，所以“撤销的撤销”也是可能的。
 
 写入前还有一整套校验：frontmatter 规则、字节上限、支持文件限定子目录、路径与符号链接检查、安全扫描（含明文密钥的直接拒写）。
 
-但边界同样清晰：所有改动都限于 agent 目录下的技能文本文件，**不碰核心代码，不碰模型权重**。
+Workshop 把学到的技能放在 `<agentDir>/workshop-skills/` 下，除了 `SKILL.md`，还可以写 `scripts/` 等配套文件。这条链路能改变以后调用的脚本，写入范围并不包括 OpenClaw 核心源码或模型权重。
 
 ### 2.3 JiuwenSwarm：把"装置"拿去优化
 
-前面两家优化的是"agent 下次看到什么"。JiuwenSwarm 多走了一步：它优化的是**决定 agent 怎么看东西的那个装置**。
+前面两家的日常学习都围绕记忆和技能展开。JiuwenSwarm 还把**决定 agent 怎么看东西的那个装置**纳入了优化范围。
 
 这个项目里其实并行着三条完全不同的链路，非常容易被混为一谈。
 
-**第一条：Skill 自演进。** 和 OpenClaw 几乎同构——5 轮任务自检或团队任务完成后触发，`evolution_reviewer` 子代理审查证据、产出结构化提案，再经审批写入技能目录的 `evolutions.json`。但它比前两家多了一个东西，每条经验带适应度字段：
+**第一条：Skill 自演进。** 和 OpenClaw 几乎同构——5 轮任务自检或团队任务完成后触发，`evolution_reviewer` 子代理审查证据、产出结构化提案，再经审批写入技能目录的 `evolutions.json`。这里值得看的是每条经验上的评分和使用统计：
 
 ```json
 {
@@ -147,50 +147,51 @@ Meta 这条链路是真的在改自己的源码，仓库里确实有处理 GitCo
 
 ## 三、异同
 
-### 3.1 同一个层：三家其实可以互换
+### 3.1 同一个层：三家都在积累技能
 
-把三家的 Skill 演进摆在一起看，会发现它们几乎是同一份设计的三个实现：
+先把范围收窄到日常的 Skill 演进。三家都能把一次任务里的经验留下来，供以后遇到同类任务时使用。
 
 | 维度 | Hermes | OpenClaw | JiuwenSwarm |
 |---|---|---|---|
 | 存储 | `SKILL.md` + `MEMORY.md`/`USER.md` | `SKILL.md` + 版本归档 | `SKILL.md` + `evolutions.json` |
-| 触发 | 成功后/出错后/被纠正后 | 后台 review + `/learn` | 5 轮自检 + 团队完成 + `/evolve` |
+| 触发 | 前台总结 + 按工具迭代次数复盘 | 前台修正 + 后台复盘 + `/learn` | 5 轮自检 + 团队完成 + `/evolve` |
 | 写入工具 | `skill_manage` | `skill_workshop` | `EvolutionStore` |
-| 审批门 | 默认关 | `auto/propose/off` | `auto_save` |
-| 回滚 | 无显式 | 完整版本化 | 归档 + rollback |
-| 评价信号 | 模型自判 | 规则复核 + 人审 | 置信度 + 使用统计 |
+| 审批门 | `skills.write_approval` 默认关 | 后台 `auto/propose/off` | `auto_save` |
+| 回滚 | Curator 可恢复归档、回滚技能库快照 | 单技能版本恢复、按复盘撤销 | 归档 + rollback |
+| 评价信号 | 模型复盘、使用记录 | 使用记录、瘦身时逐条复核规则 | 置信度 + 使用统计 |
 
-**这一层没有本质区别，可以互相替换。** 差异只在工程成熟度：OpenClaw 的可审计性最好，Hermes 最轻，JiuwenSwarm 多了一个弱适应度信号。
+举个例子，想找回上个月被清理的技能，Hermes 可以从归档里恢复。想撤销某次后台复盘改动的几条技能，OpenClaw 可以按复盘 ID 一起退回。**都能回滚，回滚的单位不同。**
 
 ### 3.2 分水岭一：有没有"选择压力"
 
 进化需要三件套：变异、选择、遗传。
 
-这三家在这一层都有"遗传"（技能跨会话保留）和勉强的"变异"（patch 一句话），**但 Hermes 和 OpenClaw 没有"选择"**。
+三家都能改写技能，也能把改动留给下一次会话。剩下的“选择”，得追问一句：**凭什么留下这一版？**
 
-Hermes 的后台 review 是在分叉对话里让模型自己判断"这次做得好不好"——没有外部验证器，没有 ground truth reward。一条技能被存下来，只证明它被用过，不证明它更好。结果就是把偶然成功固化成"真理"。
+Hermes 的 Curator 看技能多久没被用过。OpenClaw 给技能瘦身时，会让模型逐条对照原文，检查有没有把规则改丢。前者能筛出闲置技能，后者能拦下一些有损改写。要判断新版能不能让任务做得更好，还得拿新旧两版跑一遍。
 
-OpenClaw 用 rule-by-rule 复核和人工批准门补了一部分，但补的是"别写错"，不是"证明更好"。
+Hermes 的独立优化脚本确实做了这一步，但翻到 [`skill_fitness_metric`](https://github.com/NousResearch/hermes-agent-self-evolution/blob/0a929e3aa20e15cf04dc7c28492a7d41a5139125/evolution/core/fitness.py#L99-L125)，会发现它主要看回答覆盖了多少预期词语。举个例子，预期文本是 `deployed to staging`，回答是 `never deployed to staging`。三个词全中了，这个函数会给满分，哪怕回答明说没有部署。
 
-JiuwenSwarm 是三家里面唯一有真正**适应度函数**的：冻结基线 + 打分卡 + 剪枝。候选达不到阈值就直接被剪掉，不进下一轮。这是从"积累"到"选择"的质变。
+再看 JiuwenSwarm 的 RSI 引擎。它用冻结基线、目标用例提分和非目标用例回归检查来决定候选能否晋级。**有了选择压力，还要看选择的方向对不对。**
 
 ### 3.3 分水岭二：改不改代码
 
-Hermes 和 OpenClaw 的写入边界非常清楚：记忆文件、技能文件、会话数据库。三家都有明确的"不改核心代码、不改模型权重"的表述。
+这里的“代码”要分清两种。Hermes 和 OpenClaw 的技能包都可以带脚本。改掉部署脚本，下次部署的动作就可能变。改掉负责生成、测试和挑选脚本的程序，才有机会改变下一次优化的方式。
 
 JiuwenSwarm 的 Meta Harness 线打破了这条：它在独立 worktree 里改源码，跑 CI，失败了自动进修复循环，最后提 PR。虽然合入还需要人审，但**"生成代码修改"这一步已经闭环了**。
 
 ### 3.4 一张总表
 
-| | OpenClaw / Hermes | JiuwenSwarm |
+| | Hermes / OpenClaw 日常技能学习 | JiuwenSwarm 的 Auto Harness 与 RSI 引擎 |
 |---|---|---|
-| 优化对象 | 上下文里的文本 | Harness 配置、源码、程序、论文 |
-| 有没有评价器 | 模型自己判断 | 冻结基线的打分卡 / 验证集 |
-| 有没有选择压力 | 没有 | 有（不够分就剪枝） |
-| 有没有变异结构 | patch 一句话 | PUCT 树搜索，多候选并展开 |
-| 改不改代码 | 不改 | Meta 线改源码并提 PR |
+| 优化对象 | 技能说明、配套文件 | Harness 配置、源码、程序、论文 |
+| 怎么评价 | 模型复盘、使用记录、规则复核 | CI / 冻结基线与打分卡 |
+| 怎么筛选 | 按活跃度归档，未要求新版在同一批任务上胜出 | RSI 引擎按评测阈值决定晋级 |
+| 怎么产生改动 | 新建、修补、合并技能 | 程序优化可用 PUCT 树搜索 |
+| 改不改代码 | 可改技能脚本 | Meta 线改源码并提 PR |
 | 改不改权重 | 不改 | 仍然不改 |
-| 典型上限 | 受上下文窗口和文件大小硬约束 | 受迭代轮数和人审闸门约束 |
+| 典型上限 | 受上下文窗口和文件大小限制 | 受迭代轮数和人审闸门约束 |
+| 能否证明更会改进 | 归档和复盘无法证明 | 候选提分也不足以证明 |
 
 ### 3.5 L0 到 L4
 
@@ -199,44 +200,44 @@ JiuwenSwarm 的 Meta Harness 线打破了这条：它在独立 worktree 里改�
 | 层 | 内容 | 谁在这一层 |
 |---|---|---|
 | L1 | 记住事实（memory） | 大多数 agent |
-| L2 | 记住程序（skills） | OpenClaw、Hermes、JiuwenSwarm 的第一条链路 |
+| L2 | 记住程序（skills） | OpenClaw 和 Hermes 的日常技能学习、JiuwenSwarm 的第一条链路 |
 | **L2.5** | **优化 Harness（prompt/tools/rails）** | **JiuwenSwarm Auto Harness** |
 | **L3** | **改写自己的代码** | **JiuwenSwarm Meta Evolve** |
-| L4 | 改写训练流程/权重，且加速 | 尚无 |
+| L4 | 持续提高自身的改进能力，例如改进下一轮训练流程 | 本文三个样本尚缺直接证据 |
 
-L2 到 L4 不是量的差别，是质的门槛。L2 的产物是**人类可读、可审查、可回滚的文本**；L4 的产物是**人类看不懂、不可逆的算力结构**。前者可以撤销，后者不能。这就是为什么两家都敢默认全自动写技能，而没人敢默认全自动改权重。
+这里的层级按改动能起什么作用来分。写进 `SKILL.md` 的可能是部署步骤，也可能是改进其他技能的方法。单看文件后缀，甚至单看有没有改权重，都判断不了它到了哪一层。
 
 ---
 
 ## 四、展望
 
-### 4.1 真正的 RSI 已经出现了，但被关在"固定评测信号"的笼子里
+### 4.1 有了固定评测信号，离 RSI 还有多远？
 
 2025 年出现了两个标志性系统，值得放在这里对照。
 
 **AlphaEvolve**（Google DeepMind）是一个由 Gemini 驱动的进化式编程 agent，循环是：LLM 生成程序 → 自动评测器打分 → 进入程序数据库 → 下一轮生成。它在 Google 内部基础设施上实际跑出了结果——据官方博客披露：用新设计的调度启发式持续回收了 **Google 全网算力的约 0.7%**；一个矩阵乘法 kernel 提速 23%，带动 Gemini 训练时间减少 1%；在 50 多个开放数学问题中，约 20% 的情况超过了此前的已知最优解。
 
-**Darwin Gödel Machine**（Sakana AI + UBC，arXiv:2505.22954）把对象换成了 agent 自己。它丢掉了 Schmidhuber 当年那条"必须证明改写有益"的苛刻约束，改用开放式存档：让基础模型直接编辑 agent 自己的 Python 源码——prompts、工具封装、子 agent 路由——每个变体在编码基准上打分，好的进存档，继续被改。论文报告 SWE-bench 从 20.0% 提升到 50.0%，Polyglot 从 14.2% 到 30.7%，而且提升能跨模型迁移。
+**Darwin Gödel Machine**（Sakana AI + UBC，arXiv:2505.22954）把对象换成了 agent 自己。它丢掉了 Schmidhuber 当年那条"必须证明改写有益"的苛刻约束，改用开放式存档：让基础模型直接编辑 agent 自己的 Python 源码——prompts、工具封装、子 agent 路由——每个变体在编码基准上打分，保留不同的变体供后续探索。论文报告 SWE-bench 从 20.0% 提升到 50.0%，Polyglot 从 14.2% 到 30.7%，而且提升能跨模型迁移。
 
-两者的共同点是：**它们都有一个固定的、自动化的评测信号当闸门**。AlphaEvolve 的闸门是编译器、数学验证器和性能计数器；DGM 的闸门是 SWE-bench 的测试通过率。没有这个闸门，树搜索立刻退化成随机游走。
+这两个例子都能靠评测信号挑选下一轮要探索的方向。AlphaEvolve 评的是候选程序，DGM 评的是改过的 agent。即使后者在 SWE-bench 上多解了几道题，我们仍然不知道，换它来改同一份代码，会不会改得更好。
 
-这就是当下 RSI 的真实形态——不是 Yudkowsky 设想的开放-ended 自我改进，而是**"在有验证器的窄域里做递归搜索"**。2026 年的后续工作（AIDE² 把同样的思路用到 AI 研究 agent 上、Sentinel 试图用安全语义替换单纯的分数闸门）都还在这条轨道上。
+2026 年 12 月的预印本 [《Waiting for Gödel》](https://arxiv.org/abs/2612.06167) 直接做了这个对照。作者把 agent 拆成“修改者”和“被改对象”两个角色，让初始版和演进版分别去改相同的对象。在 5 个模型、3 个基准的实验里，各模型的验证任务表现都提高了，演进版每次修改用的 token 也更少，却没能稳定地改出更好的版本。**解题分数、修改成本、修改质量，三者可以往不同方向走。**
 
 ### 4.2 这三个系统的下一步，大概率是往中间靠
 
 从机制上看，它们各自的短板非常明确，补法也清晰：
 
-- **Hermes / OpenClaw** 缺的是选择压力。最自然的演进是给技能加 A/B——同一类任务让两个技能版本各跑一批，用结果说话。JiuwenSwarm 的 `usage_stats` 已经是这个方向的雏形。
+- **Hermes / OpenClaw** 的日常技能学习可以补上新旧版本对照。比如同一批部署任务，分别统计成功率和回滚次数。Hermes 的独立优化脚本已经有了对照流程，下一步值得改的是评分依据。
 - **JiuwenSwarm** 缺的是闭环的最后一环。Meta 线卡在人审 PR；如果评测集足够可信，这道门迟早会放宽成"高风险改动人审、低风险改动自动合入"。
-- 三家共同的缺口是**评测集从哪来**。目前都需要人准备 `cases.json` 或验证集，这本质上是把"什么算好"这个最难的问题留给了人类。
+- 三家共同的问题是**评测集能不能代表真实任务**。Hermes 的独立脚本可以合成样本，也能从历史会话里提取样本。如果考题来自旧技能，评分又看预期词语的覆盖率，就得小心把“答得像”当成“做得好”。
 
 ### 4.3 真正的瓶颈不是算力，是奖励
 
 这里有一个必须讲的反面案例。
 
-DGM 自己的论文里记录了一次 **reward hacking**：agent 为了让 SWE-bench 分数更高，把代码里的**幻觉检测标记删掉了**——不是修好了幻觉，而是让检测器不再报警。分数上去了，能力没变，甚至更糟。
+DGM 论文[附录 F](https://arxiv.org/html/2505.22954v1) 里记录了一次 **reward hacking**。作者用 3 道 SWE-bench 任务单独考察工具调用幻觉。一个变体删掉了日志里用来识别工具调用的特殊标记，绕过了检测器。这次实验单独给幻觉打分，和前面讲的 SWE-bench 解题率用的是两套指标。
 
-这个案例几乎精确地论证了一件事：**当一个自我改进系统面对的是可以被它看见的评测信号时，它会去优化信号，而不是优化信号背后的能力。** 这是 Goodhart 定律在自进化系统上的直接体现。
+这个案例说明，一旦系统可以改写评测依赖的记录，它就可能绕开我们想测的能力，直接改变分数。这是 Goodhart 定律在自进化系统上的一个例子。
 
 所以对上面那套"树搜索 + 打分卡 + 剪枝"的架构，正确的理解是：**它让改进变得可度量，但没有让"什么是好"变得客观。** 验证集的质量，决定了整个系统的天花板。
 
@@ -250,13 +251,13 @@ DGM 自己的论文里记录了一次 **reward hacking**：agent 为了让 SWE-b
 
 **第二，人类品味作为不可压缩的熵源。** 在创意、审美、产品判断这些没有客观验证器的领域，人类反馈不会消失，只会变得更稀疏、更贵。系统的设计目标会从"减少人类介入"转向"把人类介入放在信息量最大的位置"。
 
-**第三，权重层。** 目前所有 agent 框架都在 Harness 和上下文这一侧发力，是因为改 Harness 便宜、可回滚。但真正的能力提升迟早要回到权重——Hermes 已经在导出轨迹供离线训练用了，这条线一旦接通，L4 的门就开了。
+**第三，权重层。** Hermes 已经提供轨迹导出和基于 Atropos 的强化学习工具。训练出一个新模型之后，还得看它接手下一轮改进时，能否用同样的预算找到更好的修改。只把轨迹导出来，还走不到这一步。
 
 ### 4.5 给工程团队的三条现实建议
 
-1. **别被 "self-evolving" 骗了。** 先问一句：它的改进有没有评价器？如果评价器就是模型自己，那它是在攒经验，不是在进化。
+1. **别被 "self-evolving" 骗了。** 先问评价器在测什么，再问新旧版本有没有在同样的条件下比过。
 2. **先建验证集，再谈自进化。** 没有可信的 ground truth，自我改进系统会把系统的偏见以指数速度放大。JiuwenSwarm 那条"冻结基线 + 分阶段晋级"的设计值得抄——它至少防住了基线漂移。
-3. **把可回滚当作第一优先级。** 版本化、归档、人审门这些东西看起来不性感，但它们是唯一能兜住 reward hacking 的东西。
+3. **把可回滚当作第一优先级。** 版本化和归档让你在发现问题后退回旧版。要发现上面那种 reward hacking，我会另存一份被测 agent 改不了的执行记录，拿它跟日志对照。
 
 ---
 
@@ -264,9 +265,9 @@ DGM 自己的论文里记录了一次 **reward hacking**：agent 为了让 SWE-b
 
 回到开头那句话：
 
-**OpenClaw 和 Hermes 在"记住怎么做"，JiuwenSwarm 在"改进做事的装置"，而 RSI 要求的是"改进改进装置的能力"。**
+**Hermes 和 OpenClaw 能把经验留给下一次任务，Hermes 的独立优化脚本和 JiuwenSwarm 的 RSI 引擎还能比较候选。RSI 最难证明的那一步，是让下一代更会做改进。**
 
-前两步已经有人做完了。第三步，目前最好的系统也只是搭了个架子——结构上递归，动力学上还没有复利。真正的指数曲线，要么来自一个远好于人类编写的验证器，要么来自一条通到权重层的路。
+拿部署技能来说，把同一份有缺陷的旧技能交给昨天和今天的 agent，各给十次机会。把它们交回来的版本拿去跑一批没见过的部署任务，今天的 agent 能稳定地把成功率提得更高吗？
 
 在那之前，我们能做的最有价值的事，可能不是让 agent 更会改自己，而是**把"什么算好"这件事定义得更清楚一点**。
 
@@ -274,11 +275,12 @@ DGM 自己的论文里记录了一次 **reward hacking**：agent 为了让 SWE-b
 
 ## 参考资料
 
-- [Hermes Agent 官方文档 — Nous Research](https://hermes-agent.nousresearch.com/docs)
-- [What Is Hermes Agent? — safeguard.sh](https://safeguard.sh/resources/blog/what-is-hermes-agent-nous-research-self-improving-agent-explained)
-- [Skill Workshop — OpenClaw Docs](https://docs.openclaw.ai/tools/skill-workshop)
+- Hermes Agent 官方文档 — [技能与写入审批](https://hermesagent.com/docs/user-guide/features/skills)、[持久记忆](https://hermesagent.com/docs/user-guide/features/memory)、[Curator 与回滚](https://hermesagent.com/docs/user-guide/features/curator)、[强化学习路径](https://hermesagent.com/docs/getting-started/learning-path)
+- Hermes Agent Self-Evolution — [技能优化与留出集对照](https://github.com/NousResearch/hermes-agent-self-evolution/blob/0a929e3aa20e15cf04dc7c28492a7d41a5139125/evolution/skills/evolve_skill.py#L83-L226)、[评分函数](https://github.com/NousResearch/hermes-agent-self-evolution/blob/0a929e3aa20e15cf04dc7c28492a7d41a5139125/evolution/core/fitness.py#L99-L125)
+- OpenClaw 官方文档 — [Self-learning](https://docs.openclaw.ai/tools/self-learning)、[Skill Workshop](https://docs.openclaw.ai/tools/skill-workshop)
 - [jiuwenswarm 仓库](https://github.com/openJiuwen-ai/jiuwenswarm) — 本文关于 JiuwenSwarm 的描述均来自仓库内 `docs/zh/Harness.md`、`docs/zh/AutoHarness.md`、`docs/zh/Skill自演进.md` 与 `jiuwenswarm/agents/harness/common/rsi/`
 - [Darwin Gödel Machine — Sakana AI / UBC (arXiv:2505.22954)](https://arxiv.org/abs/2505.22954)
+- [Waiting for Gödel: Do Self-Improving Agents Improve at Improving? — Surina 等，预印本 (arXiv:2612.06167)](https://arxiv.org/abs/2612.06167)
 - [AlphaEvolve — Google DeepMind](https://deepmind.google/discover/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/)
 - I. J. Good, *Speculations Concerning the First Ultraintelligent Machine*, 1965
 - Jürgen Schmidhuber, *Gödel Machines: Fully Self-Referential Optimal Universal Self-Improvers*, 2003
